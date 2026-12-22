@@ -57,10 +57,12 @@ Only **2 frames per video** (End-Diastole and End-Systole) have ground-truth LV 
 │   ├── train_ssl.py            # Stage 1: Self-supervised temporal masking pre-training
 │   ├── train_seg.py            # Stage 2: Weakly supervised segmentation fine-tuning
 │   └── evaluate.py             # Sliding-window test evaluation & EF estimation
+├── app.py                      # Gradio interactive web UI for LV segmentation & EF
+├── sample_videos/              # 10 held-out test videos (low -> high EF) + metadata
 ├── results/                    # Saved JSON evaluation metrics
-├── main.ipynb                  # Original baseline notebook
+├── OLD /                       # Original baseline notebook (main.ipynb) & thesis PDF
 ├── Base_paper.pdf              # Reference paper (SimLVSeg, 2024)
-└── Final_Report_Thesis.pdf     # Project thesis report
+└── PROJECT_REPORT.md           # Full end-to-end technical project report
 ```
 
 ---
@@ -116,9 +118,25 @@ python -m src.train_seg --arch t25d --encoder tu-convnext_small.fb_in22k_ft_in1k
 python -m src.evaluate --arch ensemble --weight-3d 0.45 --weight-t25d 0.55
 ```
 
-### 4. Launch the Interactive Test UI
-A Gradio web UI (`app.py`) is included along with **10 sample test videos** in `sample_videos/` (spanning low, normal, and high EF) so you can test the model immediately:
+### 4. Interactive Test UI (`app.py`)
+
+A Gradio web UI (`app.py`) is included along with **10 sample EchoNet-Dynamic test videos** in `sample_videos/` (spanning low, normal, and high Ejection Fraction from `10.19%` to `84.45%`) so you can test the models without downloading the full 7 GB dataset.
+
+#### How to Run the UI
 ```bash
+# Option 1: Using the project virtual environment directly
+.venv/bin/python app.py
+
+# Option 2: With activated virtual environment
+source .venv/bin/activate
 python app.py
 ```
-Then open `http://localhost:7860` in your browser to upload any echocardiogram video or click one of the 10 sample videos to view the segmented LV overlay video, ED/ES frames, LV area curve, and predicted Ejection Fraction.
+The app automatically finds a free local port, prints the URL (`http://127.0.0.1:<port>`), and opens in your browser.
+
+#### UI Features
+- **10 Built-In Sample Test Videos (`Dropdown`):** Instantly select any of the 10 held-out test `.avi` videos with their Ground-Truth EF displayed.
+- **Custom Video Upload (`.avi` / `.mp4`):** Upload your own echocardiogram video—automatically resized and normalized to `112×112` grayscale.
+- **Model Selector:** Switch between **`Ensemble (3D + T25D)`** (recommended), **`SimLVSeg-3D`**, and **`TemporalStackUnetPP (T25D)`**.
+- **Browser-Ready LV Overlay Video:** Renders an H.264 `.mp4` video (`ffmpeg`) showing the predicted left ventricle mask and contour across every frame.
+- **Clinical Ejection Fraction (EF) Summary:** Estimates EF (%) using smoothed LV volume ($V \propto A^{1.5}$, `P95/P5`), classifies cardiac function (*Reduced*, *Mildly Reduced*, *Normal*, or *Hyperdynamic*), and compares against Ground-Truth EF when testing sample videos.
+- **ED / ES & Cardiac Cycle Plot:** Displays side-by-side **End-Diastole (ED)** and **End-Systole (ES)** segmentation frames alongside the raw & smoothed **LV Area Curve** across the cardiac cycle.
