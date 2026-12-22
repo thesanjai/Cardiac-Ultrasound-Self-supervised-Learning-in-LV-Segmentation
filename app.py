@@ -1,5 +1,8 @@
 import tempfile
+import warnings
 from pathlib import Path
+
+warnings.filterwarnings("ignore", message="Video does not have browser-compatible container")
 
 import cv2
 import gradio as gr
@@ -242,4 +245,5 @@ with gr.Blocks(title="Cardiac Ultrasound LV Segmentation") as demo:
     )
 
 if __name__ == "__main__":
+    print("Starting Cardiac Ultrasound LV Segmentation UI (preparing sample videos)...")
     demo.launch(server_name="127.0.0.1", inbrowser=True)
