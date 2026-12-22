@@ -115,3 +115,10 @@ python -m src.train_seg --arch t25d --encoder tu-convnext_small.fb_in22k_ft_in1k
 # Evaluate 3D + T25D Ensemble
 python -m src.evaluate --arch ensemble --weight-3d 0.45 --weight-t25d 0.55
 ```
+
+### 4. Launch the Interactive Test UI
+A Gradio web UI (`app.py`) is included along with **10 sample test videos** in `sample_videos/` (spanning low, normal, and high EF) so you can test the model immediately:
+```bash
+python app.py
+```
+Then open `http://localhost:7860` in your browser to upload any echocardiogram video or click one of the 10 sample videos to view the segmented LV overlay video, ED/ES frames, LV area curve, and predicted Ejection Fraction.

@@ -1,0 +1,245 @@
+import tempfile
+from pathlib import Path
+
+import cv2
+import gradio as gr
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import torch
+from scipy.signal import savgol_filter
+
+from src.config import CHECKPOINTS_DIR, DEVICE, IMAGE_SIZE, PROJECT_ROOT
+from src.evaluate import predict_full_video, predict_full_video_t25d
+from src.models import SimLVSegResUNet3D, TemporalStackUnetPP
+
+SAMPLE_DIR = PROJECT_ROOT / "sample_videos"
+SAMPLE_META_PATH = SAMPLE_DIR / "sample_metadata.csv"
+
+_MODELS = {}
+
+
+def get_models():
+    if "3d" not in _MODELS:
+        p3d = CHECKPOINTS_DIR / "seg_3d_best.pth"
+        if p3d.exists():
+            m3d = SimLVSegResUNet3D(in_channels=1, out_channels=1).to(DEVICE)
+            m3d.load_state_dict(torch.load(p3d, map_location=DEVICE, weights_only=True))
+            m3d.eval()
+            _MODELS["3d"] = m3d
+    if "t25d" not in _MODELS:
+        pt25 = CHECKPOINTS_DIR / "seg_t25d_best.pth"
+        if pt25.exists():
+            mt25 = TemporalStackUnetPP(
+                encoder_name="tu-convnext_small.fb_in22k_ft_in1k",
+                encoder_weights=None,
+                in_channels=7,
+                out_channels=1,
+            ).to(DEVICE)
+            mt25.load_state_dict(torch.load(pt25, map_location=DEVICE, weights_only=True))
+            mt25.eval()
+            _MODELS["t25d"] = mt25
+    return _MODELS
+
+
+def load_any_video(video_path: str):
+    cap = cv2.VideoCapture(video_path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 50.0
+    frames_gray = []
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        if gray.shape != (IMAGE_SIZE, IMAGE_SIZE):
+            gray = cv2.resize(gray, (IMAGE_SIZE, IMAGE_SIZE), interpolation=cv2.INTER_AREA)
+        frames_gray.append(gray)
+    cap.release()
+    if not frames_gray:
+        raise ValueError("Could not read any frames from the uploaded video.")
+    return np.stack(frames_gray, axis=0), float(fps)
+
+
+def render_overlay_video(frames: np.ndarray, masks: np.ndarray, fps: float) -> str:
+    out_path = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False).name
+    scale = 3
+    h, w = IMAGE_SIZE * scale, IMAGE_SIZE * scale
+    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    writer = cv2.VideoWriter(out_path, fourcc, min(fps, 50.0), (w, h))
+
+    for i in range(len(frames)):
+        bgr = cv2.cvtColor(frames[i], cv2.COLOR_GRAY2BGR)
+        bgr = cv2.resize(bgr, (w, h), interpolation=cv2.INTER_CUBIC)
+        m = cv2.resize(masks[i].astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
+
+        overlay = bgr.copy()
+        overlay[m == 1] = (230, 190, 40)  # Cyan-teal highlight
+        blended = cv2.addWeighted(overlay, 0.35, bgr, 0.65, 0)
+
+        contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(blended, contours, -1, (0, 255, 255), 2)
+        cv2.putText(
+            blended,
+            f"Frame {i+1}/{len(frames)}",
+            (10, 24),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (255, 255, 255),
+            1,
+            cv2.LINE_AA,
+        )
+        writer.write(blended)
+    writer.release()
+    return out_path
+
+
+def make_summary_plot(frames: np.ndarray, masks: np.ndarray, areas: np.ndarray, areas_s: np.ndarray):
+    ed_idx = int(np.argmax(areas_s)) + (4 if len(areas) > 16 else 0)
+    es_idx = int(np.argmin(areas_s)) + (4 if len(areas) > 16 else 0)
+    ed_idx = min(ed_idx, len(frames) - 1)
+    es_idx = min(es_idx, len(frames) - 1)
+
+    fig, axes = plt.subplots(1, 3, figsize=(13, 3.8))
+
+    for ax, idx, title in [
+        (axes[0], ed_idx, f"End-Diastole (Frame {ed_idx})"),
+        (axes[1], es_idx, f"End-Systole (Frame {es_idx})"),
+    ]:
+        ax.imshow(frames[idx], cmap="gray")
+        masked = np.ma.masked_where(masks[idx] == 0, masks[idx])
+        ax.imshow(masked, cmap="cool", alpha=0.45)
+        ax.set_title(title, fontsize=10)
+        ax.axis("off")
+
+    axes[2].plot(areas, color="#94a3b8", alpha=0.6, label="Raw LV Area")
+    offset = 4 if len(areas) > 16 else 0
+    axes[2].plot(
+        np.arange(offset, offset + len(areas_s)),
+        areas_s,
+        color="#0284c7",
+        linewidth=2,
+        label="Smoothed Area",
+    )
+    axes[2].axvline(ed_idx, color="#16a34a", linestyle="--", linewidth=1.2, label="ED")
+    axes[2].axvline(es_idx, color="#dc2626", linestyle="--", linewidth=1.2, label="ES")
+    axes[2].set_title("LV Area Across Cardiac Cycle")
+    axes[2].set_xlabel("Frame")
+    axes[2].set_ylabel("Pixels")
+    axes[2].legend(fontsize=8)
+    axes[2].grid(alpha=0.25)
+    plt.tight_layout()
+    return fig
+
+
+def classify_ef(ef: float) -> str:
+    if ef < 40:
+        return "Reduced EF (<40%)"
+    if ef < 50:
+        return "Mildly Reduced EF (40–49%)"
+    if ef <= 70:
+        return "Normal EF (50–70%)"
+    return "Hyperdynamic EF (>70%)"
+
+
+def run_inference(video_path: str, model_choice: str):
+    if not video_path:
+        raise gr.Error("Please upload an echocardiogram video or select a sample.")
+
+    models = get_models()
+    if not models:
+        raise gr.Error(
+            "No trained checkpoints found in checkpoints/. Run train_seg.py first."
+        )
+
+    frames, fps = load_any_video(video_path)
+    video_t = (
+        torch.from_numpy(frames.astype(np.float32) / 255.0).unsqueeze(0).to(DEVICE)
+    )
+
+    with torch.no_grad():
+        if model_choice == "Ensemble (3D + T25D)" and "3d" in models and "t25d" in models:
+            p3 = predict_full_video(models["3d"], video_t, "3d", 32, 1)
+            pt = predict_full_video_t25d(models["t25d"], video_t, 7, 2)
+            probs = 0.45 * p3 + 0.55 * pt
+        elif model_choice == "SimLVSeg-3D" and "3d" in models:
+            probs = predict_full_video(models["3d"], video_t, "3d", 32, 1)
+        elif "t25d" in models:
+            probs = predict_full_video_t25d(models["t25d"], video_t, 7, 2)
+        else:
+            probs = predict_full_video(models["3d"], video_t, "3d", 32, 1)
+
+    masks = (probs >= 0.5).cpu().numpy().astype(np.uint8)
+    areas = masks.sum(axis=(1, 2)).astype(np.float64)
+    a_trim = areas[4:-4] if len(areas) > 16 else areas
+    areas_s = savgol_filter(a_trim, 9, 2) if len(a_trim) >= 9 else a_trim
+
+    vols = np.maximum(areas_s, 1.0) ** 1.5
+    v_ed, v_es = np.percentile(vols, 95), np.percentile(vols, 5)
+    pred_ef = 100.0 * (v_ed - v_es) / v_ed if v_ed > 0 else 0.0
+
+    # Check if sample metadata exists for ground truth comparison
+    gt_text = "N/A (custom upload)"
+    stem = Path(video_path).stem
+    if SAMPLE_META_PATH.exists():
+        meta = pd.read_csv(SAMPLE_META_PATH)
+        match = meta[meta["FileName"] == stem]
+        if not match.empty:
+            gt_ef = float(match.iloc[0]["EF"])
+            gt_text = f"{gt_ef:.2f}% (Error: {abs(pred_ef - gt_ef):.2f}%)"
+
+    out_video = render_overlay_video(frames, masks, fps)
+    fig = make_summary_plot(frames, masks, areas, areas_s)
+
+    summary_md = (
+        f"### Prediction Summary\n"
+        f"- **Model:** `{model_choice}` on `{DEVICE}`\n"
+        f"- **Frames:** `{len(frames)}` @ `{fps:.0f} FPS`\n"
+        f"- **Predicted Ejection Fraction (EF):** **`{pred_ef:.2f}%`** — *{classify_ef(pred_ef)}*\n"
+        f"- **Ground-Truth EF:** `{gt_text}`\n"
+    )
+    return out_video, fig, summary_md
+
+
+sample_paths = (
+    [[str(p), "Ensemble (3D + T25D)"] for p in sorted(SAMPLE_DIR.glob("*.avi"))]
+    if SAMPLE_DIR.exists()
+    else []
+)
+
+with gr.Blocks(title="Cardiac Ultrasound LV Segmentation") as demo:
+    gr.Markdown(
+        "# Cardiac Ultrasound: Left Ventricular Segmentation & EF Estimation\n"
+        "Upload an apical 4-chamber echocardiogram video (`.avi` / `.mp4`) or click one of the **10 sample test videos** below."
+    )
+    with gr.Row():
+        with gr.Column(scale=1):
+            video_in = gr.Video(label="Input Echocardiogram Video")
+            model_in = gr.Radio(
+                choices=["Ensemble (3D + T25D)", "SimLVSeg-3D", "TemporalStackUnetPP (T25D)"],
+                value="Ensemble (3D + T25D)",
+                label="Model",
+            )
+            run_btn = gr.Button("Segment LV & Estimate EF", variant="primary")
+        with gr.Column(scale=1):
+            video_out = gr.Video(label="Predicted LV Segmentation Overlay")
+            summary_out = gr.Markdown()
+
+    plot_out = gr.Plot(label="ED / ES Segmentation & LV Area Curve")
+
+    if sample_paths:
+        gr.Examples(
+            examples=sample_paths,
+            inputs=[video_in, model_in],
+            label="10 Sample EchoNet-Dynamic Test Videos (Low → High EF)",
+        )
+
+    run_btn.click(
+        fn=run_inference,
+        inputs=[video_in, model_in],
+        outputs=[video_out, plot_out, summary_out],
+    )
+
+if __name__ == "__main__":
+    demo.launch(server_name="0.0.0.0", server_port=7860)

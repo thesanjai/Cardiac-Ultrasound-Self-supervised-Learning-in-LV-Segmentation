@@ -10,6 +10,10 @@ EchoNet-Dynamic/
 *.avi
 *.csv
 
+# Keep the 10 sample test videos and their metadata for the demo UI
+!sample_videos/*.avi
+!sample_videos/sample_metadata.csv
+
 # Model weights (>100 MB GitHub limit)
 checkpoints/*.pth
 *.pth
