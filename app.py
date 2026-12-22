@@ -1,3 +1,4 @@
+import subprocess
 import tempfile
 import warnings
 from pathlib import Path
@@ -66,11 +67,12 @@ def load_any_video(video_path: str):
 
 
 def render_overlay_video(frames: np.ndarray, masks: np.ndarray, fps: float) -> str:
-    out_path = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False).name
+    raw_path = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False).name
+    h264_path = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False).name
     scale = 3
     h, w = IMAGE_SIZE * scale, IMAGE_SIZE * scale
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(out_path, fourcc, min(fps, 50.0), (w, h))
+    writer = cv2.VideoWriter(raw_path, fourcc, min(fps, 50.0), (w, h))
 
     for i in range(len(frames)):
         bgr = cv2.cvtColor(frames[i], cv2.COLOR_GRAY2BGR)
@@ -78,7 +80,7 @@ def render_overlay_video(frames: np.ndarray, masks: np.ndarray, fps: float) -> s
         m = cv2.resize(masks[i].astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
 
         overlay = bgr.copy()
-        overlay[m == 1] = (230, 190, 40)  # Cyan-teal highlight
+        overlay[m == 1] = (230, 190, 40)
         blended = cv2.addWeighted(overlay, 0.35, bgr, 0.65, 0)
 
         contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -95,7 +97,13 @@ def render_overlay_video(frames: np.ndarray, masks: np.ndarray, fps: float) -> s
         )
         writer.write(blended)
     writer.release()
-    return out_path
+
+    res = subprocess.run(
+        ["ffmpeg", "-y", "-i", raw_path, "-c:v", "libx264", "-pix_fmt", "yuv420p", h264_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return h264_path if res.returncode == 0 else raw_path
 
 
 def make_summary_plot(frames: np.ndarray, masks: np.ndarray, areas: np.ndarray, areas_s: np.ndarray):
@@ -146,9 +154,25 @@ def classify_ef(ef: float) -> str:
     return "Hyperdynamic EF (>70%)"
 
 
-def run_inference(video_path: str, model_choice: str):
+def build_sample_choices():
+    choices = []
+    if SAMPLE_META_PATH.exists():
+        meta = pd.read_csv(SAMPLE_META_PATH)
+        for _, row in meta.iterrows():
+            fn = row["FileName"]
+            p = SAMPLE_DIR / f"{fn}.avi"
+            if p.exists():
+                choices.append((f"{fn}.avi (GT EF: {row['EF']:.1f}%)", str(p)))
+    else:
+        for p in sorted(SAMPLE_DIR.glob("*.avi")):
+            choices.append((p.name, str(p)))
+    return choices
+
+
+def run_inference(sample_path: str | None, uploaded_file: str | None, model_choice: str):
+    video_path = uploaded_file if uploaded_file else sample_path
     if not video_path:
-        raise gr.Error("Please upload an echocardiogram video or select a sample.")
+        raise gr.Error("Please select a sample video or upload an .avi / .mp4 file.")
 
     models = get_models()
     if not models:
@@ -182,7 +206,6 @@ def run_inference(video_path: str, model_choice: str):
     v_ed, v_es = np.percentile(vols, 95), np.percentile(vols, 5)
     pred_ef = 100.0 * (v_ed - v_es) / v_ed if v_ed > 0 else 0.0
 
-    # Check if sample metadata exists for ground truth comparison
     gt_text = "N/A (custom upload)"
     stem = Path(video_path).stem
     if SAMPLE_META_PATH.exists():
@@ -197,6 +220,7 @@ def run_inference(video_path: str, model_choice: str):
 
     summary_md = (
         f"### Prediction Summary\n"
+        f"- **Video:** `{Path(video_path).name}`\n"
         f"- **Model:** `{model_choice}` on `{DEVICE}`\n"
         f"- **Frames:** `{len(frames)}` @ `{fps:.0f} FPS`\n"
         f"- **Predicted Ejection Fraction (EF):** **`{pred_ef:.2f}%`** — *{classify_ef(pred_ef)}*\n"
@@ -205,20 +229,25 @@ def run_inference(video_path: str, model_choice: str):
     return out_video, fig, summary_md
 
 
-sample_paths = (
-    [[str(p), "Ensemble (3D + T25D)"] for p in sorted(SAMPLE_DIR.glob("*.avi"))]
-    if SAMPLE_DIR.exists()
-    else []
-)
+sample_choices = build_sample_choices()
 
 with gr.Blocks(title="Cardiac Ultrasound LV Segmentation") as demo:
     gr.Markdown(
         "# Cardiac Ultrasound: Left Ventricular Segmentation & EF Estimation\n"
-        "Upload an apical 4-chamber echocardiogram video (`.avi` / `.mp4`) or click one of the **10 sample test videos** below."
+        "Select one of the **10 sample EchoNet-Dynamic test videos** or upload any `.avi` / `.mp4` echocardiogram video."
     )
     with gr.Row():
         with gr.Column(scale=1):
-            video_in = gr.Video(label="Input Echocardiogram Video")
+            sample_in = gr.Dropdown(
+                choices=sample_choices,
+                value=sample_choices[3][1] if len(sample_choices) > 3 else None,
+                label="Select Sample Test Video (10 EchoNet-Dynamic Videos)",
+            )
+            file_in = gr.File(
+                label="Or Upload Custom Echocardiogram (.avi / .mp4)",
+                file_types=[".avi", ".mp4"],
+                type="filepath",
+            )
             model_in = gr.Radio(
                 choices=["Ensemble (3D + T25D)", "SimLVSeg-3D", "TemporalStackUnetPP (T25D)"],
                 value="Ensemble (3D + T25D)",
@@ -226,24 +255,17 @@ with gr.Blocks(title="Cardiac Ultrasound LV Segmentation") as demo:
             )
             run_btn = gr.Button("Segment LV & Estimate EF", variant="primary")
         with gr.Column(scale=1):
-            video_out = gr.Video(label="Predicted LV Segmentation Overlay")
+            video_out = gr.Video(label="Predicted LV Segmentation Overlay (H.264 MP4)")
             summary_out = gr.Markdown()
 
     plot_out = gr.Plot(label="ED / ES Segmentation & LV Area Curve")
 
-    if sample_paths:
-        gr.Examples(
-            examples=sample_paths,
-            inputs=[video_in, model_in],
-            label="10 Sample EchoNet-Dynamic Test Videos (Low → High EF)",
-        )
-
     run_btn.click(
         fn=run_inference,
-        inputs=[video_in, model_in],
+        inputs=[sample_in, file_in, model_in],
         outputs=[video_out, plot_out, summary_out],
     )
 
 if __name__ == "__main__":
-    print("Starting Cardiac Ultrasound LV Segmentation UI (preparing sample videos)...")
+    print("Starting Cardiac Ultrasound LV Segmentation UI...")
     demo.launch(server_name="127.0.0.1", inbrowser=True)
