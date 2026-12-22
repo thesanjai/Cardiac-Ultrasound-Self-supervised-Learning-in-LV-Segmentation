@@ -1,0 +1,22 @@
+{
+  "arch": "ensemble",
+  "num_test_videos": 1276,
+  "overall_dice_pct": 90.26,
+  "overall_dice_95ci": [
+    90.09,
+    90.45
+  ],
+  "ed_dice_pct": 91.02,
+  "ed_dice_95ci": [
+    90.81,
+    91.22
+  ],
+  "es_dice_pct": 89.51,
+  "es_dice_95ci": [
+    89.26,
+    89.76
+  ],
+  "ef_mae_raw": 9.168,
+  "ef_mae_smooth": 5.179,
+  "ef_pearson_r": 0.822
+}

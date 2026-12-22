@@ -1,0 +1,11 @@
+{
+  "3d_center_dice_pct": 90.17,
+  "si_center_dice_pct": 90.07,
+  "t25d_center_dice_pct": 90.0,
+  "ensemble_3model_dice_pct": 90.42,
+  "ensemble_3model_95ci": [
+    90.28,
+    90.57
+  ],
+  "num_frames": 2552
+}

@@ -1,0 +1,22 @@
+{
+  "arch": "t25d",
+  "num_test_videos": 1276,
+  "overall_dice_pct": 90.0,
+  "overall_dice_95ci": [
+    89.82,
+    90.2
+  ],
+  "ed_dice_pct": 90.77,
+  "ed_dice_95ci": [
+    90.56,
+    90.97
+  ],
+  "es_dice_pct": 89.22,
+  "es_dice_95ci": [
+    88.97,
+    89.49
+  ],
+  "ef_mae_raw": 9.083,
+  "ef_mae_smooth": 5.406,
+  "ef_pearson_r": 0.8074
+}

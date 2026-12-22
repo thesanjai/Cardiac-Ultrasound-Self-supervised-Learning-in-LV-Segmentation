@@ -1,0 +1,15 @@
+# Virtual environment & caches
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Dataset (download separately from Stanford AIMI)
+EchoNet-Dynamic/
+*.zip
+*.avi
+*.csv
+
+# Model weights (>100 MB GitHub limit)
+checkpoints/*.pth
+*.pth
