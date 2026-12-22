@@ -13,6 +13,21 @@ Clinicians typically annotate only **2 frames** per echocardiogram video—**End
 
 ---
 
+## Dataset & Splits
+
+This project uses **1 dataset** (**EchoNet-Dynamic**, Stanford AIMI) containing **10,030** apical four-chamber (`112×112` px) echocardiogram videos. *(The reference SimLVSeg paper also evaluates out-of-distribution generalization on the 500-video **CAMUS** dataset.)*
+
+Only **2 frames per video** (End-Diastole and End-Systole) have ground-truth LV polygon tracings in `VolumeTracings.csv` (<1.2% of all frames). Videos are categorized using the official `Split` column in `FileList.csv`:
+
+| Split | Total Videos | Videos with ≥2 Masks | Annotated Frames (ED + ES) | Purpose |
+| :--- | :---: | :---: | :---: | :--- |
+| **`TRAIN`** | `7,465` | `7,460` | `14,920` | Stage 1 SSL pre-training (all 7,465 videos) & Stage 2 fine-tuning |
+| **`VAL`** | `1,288` | `1,288` | `2,576` | Per-epoch validation Dice & best checkpoint selection |
+| **`TEST`** | `1,277` | `1,276` | `2,552` | Held-out final evaluation (Dice, 95% CI, EF MAE, Pearson R) |
+| **Total** | **`10,030`** | **`10,024`** | **`20,048`** | — |
+
+---
+
 ## Results on EchoNet-Dynamic Test Set (1,276 Videos / 2,552 Frames)
 
 | Model / Method | Overall Dice (%) | ED Dice (%) | ES Dice (%) | EF MAE (↓) | EF Pearson R (↑) |
