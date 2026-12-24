@@ -1,0 +1,41 @@
+{
+  "num_val_videos": 1288,
+  "weights": {
+    "3d": 0.4,
+    "t25d": 0.3,
+    "t25d2": 0.3,
+    "si": 0.0
+  },
+  "threshold": 0.5,
+  "postprocess": true,
+  "tta": true,
+  "methods": {
+    "area_p95_p5": {
+      "ef_mae": 4.748,
+      "ef_rmse": 6.839,
+      "ef_pearson_r": 0.8388
+    },
+    "area_peaks": {
+      "ef_mae": 4.436,
+      "ef_rmse": 6.098,
+      "ef_pearson_r": 0.8732
+    },
+    "simpson_peaks": {
+      "ef_mae": 6.328,
+      "ef_rmse": 8.022,
+      "ef_pearson_r": 0.8693
+    },
+    "simpson_p98_p2": {
+      "ef_mae": 8.794,
+      "ef_rmse": 11.019,
+      "ef_pearson_r": 0.8238
+    },
+    "simpson_p95_p5": {
+      "ef_mae": 6.695,
+      "ef_rmse": 8.925,
+      "ef_pearson_r": 0.8418
+    }
+  },
+  "winner": "area_peaks",
+  "winner_ef_mae": 4.436
+}

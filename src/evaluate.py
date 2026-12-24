@@ -12,6 +12,7 @@ from tqdm import tqdm
 
 from .config import CHECKPOINTS_DIR, DEVICE, RESULTS_DIR
 from .dataset import EchoEvalDataset, build_tracings_index, load_splits
+from .ef_estimator import EF_METHODS, compute_ef_from_curves, mask_to_simpson_volume
 from .losses import compute_dice_score
 from .models import SimLVSegResUNet3D, SimLVSegSuperImage, TemporalStackUnetPP
 
@@ -368,6 +369,130 @@ def _load_ckpt_compat(model: torch.nn.Module, ckpt_path: Path):
     model.eval()
 
 
+def _predict_sliding_probs(
+    video: torch.Tensor,
+    args,
+    model_3d,
+    model_t25d,
+    model_t25d2,
+    model_si,
+    weights: tuple[float, float, float, float],
+) -> torch.Tensor:
+    w3, wt1, wt2, ws = weights
+    if args.arch == "3d":
+        return predict_full_video(
+            model_3d, video, "3d", args.clip_length_3d, args.stride_3d, tta=args.tta
+        )
+    if args.arch == "si":
+        return predict_full_video(
+            model_si, video, "si", args.clip_length_si, args.stride_si, tta=args.tta
+        )
+    if args.arch == "t25d":
+        return predict_full_video_t25d(
+            model_t25d, video, args.clip_length_t25d, args.stride_t25d, tta=args.tta
+        )
+    p3 = predict_full_video(
+        model_3d, video, "3d", args.clip_length_3d, args.stride_3d, tta=args.tta
+    )
+    pt1 = predict_full_video_t25d(
+        model_t25d, video, args.clip_length_t25d, args.stride_t25d, tta=args.tta
+    )
+    probs = w3 * p3 + wt1 * pt1
+    if model_t25d2 is not None and wt2 > 0:
+        pt2 = predict_full_video_t25d(
+            model_t25d2, video, args.clip_length_t25d2, args.stride_t25d2, tta=args.tta
+        )
+        probs = probs + wt2 * pt2
+    if model_si is not None and ws > 0:
+        psi = predict_full_video(
+            model_si, video, "si", args.clip_length_si, args.stride_si, tta=args.tta
+        )
+        probs = probs + ws * psi
+    return probs
+
+
+def eval_ef_val_ablation(
+    val_ds: EchoEvalDataset,
+    model_3d,
+    model_t25d,
+    model_t25d2,
+    model_si,
+    weights: tuple[float, float, float, float],
+    threshold: float,
+    use_postprocess: bool,
+    args,
+):
+    """
+    Single-pass VAL inference computing both area and Simpson volume curves per frame,
+    then comparing all candidate EF formulas in milliseconds -> results/val_ef_ablation.json.
+    """
+    true_efs = []
+    curves = []  # (areas, simpson_vols, fps)
+    for i in tqdm(range(len(val_ds)), desc="VAL EF Ablation (single pass)"):
+        item = val_ds[i]
+        if item is None:
+            continue
+        video = item["video"].to(DEVICE)
+        probs = _predict_sliding_probs(
+            video, args, model_3d, model_t25d, model_t25d2, model_si, weights
+        )
+        if use_postprocess:
+            bin_video = postprocess_probs_video(probs, threshold=threshold)
+        else:
+            bin_video = (probs >= threshold).to(torch.uint8)
+        masks_np = bin_video.cpu().numpy()
+        areas = masks_np.sum(axis=(1, 2)).astype(np.float64)
+        simpson_vols = np.array(
+            [mask_to_simpson_volume(masks_np[t]) for t in range(masks_np.shape[0])],
+            dtype=np.float64,
+        )
+        fps = 50.0
+        stem = item["video_name"]
+        if stem in val_ds.file_list_df.index and "FPS" in val_ds.file_list_df.columns:
+            fps = float(val_ds.file_list_df.loc[stem]["FPS"])
+        true_efs.append(float(item["true_ef"]))
+        curves.append((areas, simpson_vols, fps))
+
+    results = {}
+    best_method = None
+    best_mae = float("inf")
+    true_arr = np.array(true_efs, dtype=np.float64)
+
+    for method in EF_METHODS:
+        preds = np.array(
+            [compute_ef_from_curves(a, sv, method=method, fps=fps) for a, sv, fps in curves],
+            dtype=np.float64,
+        )
+        mae = float(mean_absolute_error(true_arr, preds))
+        rmse = float(np.sqrt(np.mean((true_arr - preds) ** 2)))
+        r = float(np.corrcoef(true_arr, preds)[0, 1])
+        results[method] = {
+            "ef_mae": round(mae, 3),
+            "ef_rmse": round(rmse, 3),
+            "ef_pearson_r": round(r, 4),
+        }
+        if mae < best_mae:
+            best_mae = mae
+            best_method = method
+
+    out = {
+        "num_val_videos": len(true_efs),
+        "weights": {"3d": weights[0], "t25d": weights[1], "t25d2": weights[2], "si": weights[3]},
+        "threshold": threshold,
+        "postprocess": use_postprocess,
+        "tta": args.tta,
+        "methods": results,
+        "winner": best_method,
+        "winner_ef_mae": round(best_mae, 3),
+    }
+    out_path = RESULTS_DIR / "val_ef_ablation.json"
+    out_path.write_text(json.dumps(out, indent=2))
+    print("\n=== VAL EF ABLATION ===")
+    print(json.dumps(out, indent=2))
+    print(f"Saved to {out_path}")
+    return out
+
+
 def calibrate_on_val(
     val_ds: EchoEvalDataset,
     model_3d,
@@ -598,6 +723,17 @@ def main():
         action="store_true",
         help="Tune ensemble weights & threshold on VAL split before single TEST run",
     )
+    parser.add_argument(
+        "--ef-method",
+        choices=list(EF_METHODS),
+        default="simpson_peaks",
+        help="EF estimation formula for full-video sliding evaluation",
+    )
+    parser.add_argument(
+        "--ef-ablation",
+        action="store_true",
+        help="Run single-pass VAL inference to compare all EF_METHODS -> results/val_ef_ablation.json",
+    )
     args = parser.parse_args()
 
     tracings_index = build_tracings_index()
@@ -671,6 +807,21 @@ def main():
 
     threshold = args.threshold
     use_postprocess = args.postprocess
+    if args.ef_ablation:
+        val_ds = EchoEvalDataset(val_files, file_list_df, tracings_index)
+        eval_ef_val_ablation(
+            val_ds,
+            model_3d,
+            model_t25d,
+            model_t25d2,
+            model_si,
+            (w3, wt1, wt2, ws),
+            threshold,
+            use_postprocess,
+            args,
+        )
+        return
+
     if args.arch == "ensemble" and args.calibrate_on_val:
         val_ds = EchoEvalDataset(val_files, file_list_df, tracings_index)
         (w3, wt1, wt2, ws), threshold, use_postprocess = calibrate_on_val(
@@ -747,56 +898,36 @@ def main():
             v_ed, v_es = max(a_ed, 1.0) ** 1.5, max(a_es, 1.0) ** 1.5
             ef_s = 100.0 * (v_ed - v_es) / v_ed if v_ed > 0 else 0.0
         else:
-            if args.arch == "3d":
-                probs = predict_full_video(
-                    model_3d, video, "3d", args.clip_length_3d, args.stride_3d, tta=args.tta
-                )
-            elif args.arch == "si":
-                probs = predict_full_video(
-                    model_si, video, "si", args.clip_length_si, args.stride_si, tta=args.tta
-                )
-            elif args.arch == "t25d":
-                probs = predict_full_video_t25d(
-                    model_t25d, video, args.clip_length_t25d, args.stride_t25d, tta=args.tta
-                )
-            else:
-                p3 = predict_full_video(
-                    model_3d, video, "3d", args.clip_length_3d, args.stride_3d, tta=args.tta
-                )
-                pt1 = predict_full_video_t25d(
-                    model_t25d, video, args.clip_length_t25d, args.stride_t25d, tta=args.tta
-                )
-                probs = w3 * p3 + wt1 * pt1
-                if model_t25d2 is not None and wt2 > 0:
-                    pt2 = predict_full_video_t25d(
-                        model_t25d2, video, args.clip_length_t25d2, args.stride_t25d2, tta=args.tta
-                    )
-                    probs = probs + wt2 * pt2
-                if model_si is not None and ws > 0:
-                    psi = predict_full_video(
-                        model_si, video, "si", args.clip_length_si, args.stride_si, tta=args.tta
-                    )
-                    probs = probs + ws * psi
+            probs = _predict_sliding_probs(
+                video, args, model_3d, model_t25d, model_t25d2, model_si, (w3, wt1, wt2, ws)
+            )
 
             if use_postprocess:
                 bin_video = postprocess_probs_video(probs, threshold=threshold)
                 d0 = compute_dice_score(bin_video[mask_indices[0]], true_masks[0], threshold=0.5)
                 d1 = compute_dice_score(bin_video[mask_indices[1]], true_masks[1], threshold=0.5)
-                areas = bin_video.sum(dim=(1, 2)).cpu().numpy().astype(np.float64)
+                masks_np = bin_video.cpu().numpy()
             else:
                 d0 = compute_dice_score(probs[mask_indices[0]], true_masks[0], threshold=threshold)
                 d1 = compute_dice_score(probs[mask_indices[1]], true_masks[1], threshold=threshold)
-                areas = (probs >= threshold).sum(dim=(1, 2)).cpu().numpy().astype(np.float64)
+                masks_np = (probs >= threshold).cpu().numpy().astype(np.uint8)
 
+            areas = masks_np.sum(axis=(1, 2)).astype(np.float64)
             a_ed_raw, a_es_raw = areas.max(), areas.min()
             ef_raw = 100.0 * (a_ed_raw - a_es_raw) / a_ed_raw if a_ed_raw > 0 else 0.0
 
-            a_trim = areas[4:-4] if len(areas) > 16 else areas
-            if len(a_trim) >= 9:
-                a_trim = savgol_filter(a_trim, window_length=9, polyorder=2)
-            vols = np.maximum(a_trim, 1.0) ** 1.5
-            v_ed, v_es = np.percentile(vols, 95), np.percentile(vols, 5)
-            ef_s = 100.0 * (v_ed - v_es) / v_ed if v_ed > 0 else 0.0
+            if args.ef_method.startswith("simpson_"):
+                simpson_vols = np.array(
+                    [mask_to_simpson_volume(masks_np[t]) for t in range(masks_np.shape[0])],
+                    dtype=np.float64,
+                )
+            else:
+                simpson_vols = areas
+            fps = 50.0
+            stem = item["video_name"]
+            if stem in file_list_df.index and "FPS" in file_list_df.columns:
+                fps = float(file_list_df.loc[stem]["FPS"])
+            ef_s = compute_ef_from_curves(areas, simpson_vols, method=args.ef_method, fps=fps)
 
         if true_masks[0].sum() >= true_masks[1].sum():
             ed_dices.append(d0)
@@ -825,6 +956,7 @@ def main():
     summary = {
         "arch": args.arch,
         "eval_mode": args.eval_mode,
+        "ef_method": args.ef_method,
         "tta": args.tta,
         "postprocess": use_postprocess,
         "threshold": threshold,

@@ -16,6 +16,7 @@ import torch
 from scipy.signal import savgol_filter
 
 from src.config import CHECKPOINTS_DIR, DEVICE, IMAGE_SIZE, PROJECT_ROOT
+from src.ef_estimator import compute_ef_cycle_peaks
 from src.evaluate import predict_full_video, predict_full_video_t25d
 from src.models import SimLVSegResUNet3D, TemporalStackUnetPP
 
@@ -271,11 +272,11 @@ def run_inference(
     masks = (probs >= 0.5).cpu().numpy().astype(np.uint8)
     areas = masks.sum(axis=(1, 2)).astype(np.float64)
     a_trim = areas[4:-4] if len(areas) > 16 else areas
-    areas_s = savgol_filter(a_trim, 9, 2) if len(a_trim) >= 9 else a_trim
+    areas_s = savgol_filter(a_trim, 5, 2) if len(a_trim) >= 5 else a_trim
 
-    vols = np.maximum(areas_s, 1.0) ** 1.5
-    v_ed, v_es = np.percentile(vols, 95), np.percentile(vols, 5)
-    pred_ef = 100.0 * (v_ed - v_es) / v_ed if v_ed > 0 else 0.0
+    # VAL-winning EF estimator: area_peaks (A^1.5, w=5, find_peaks)
+    vols_area = np.maximum(areas, 1.0) ** 1.5
+    pred_ef = compute_ef_cycle_peaks(vols_area, fps=fps, window=5, trim=4)
 
     gt_text = "N/A (custom upload)"
     stem = Path(video_path).stem

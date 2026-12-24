@@ -1,5 +1,7 @@
 {
   "arch": "ensemble",
+  "eval_mode": "sliding",
+  "ef_method": "area_peaks",
   "tta": true,
   "postprocess": true,
   "threshold": 0.5,
@@ -26,6 +28,6 @@
     92.39
   ],
   "ef_mae_raw": 9.499,
-  "ef_mae_smooth": 4.779,
-  "ef_pearson_r": 0.8499
+  "ef_mae_smooth": 4.703,
+  "ef_pearson_r": 0.8572
 }
