@@ -22,29 +22,78 @@ from src.models import SimLVSegResUNet3D, TemporalStackUnetPP
 SAMPLE_DIR = PROJECT_ROOT / "sample_videos"
 SAMPLE_META_PATH = SAMPLE_DIR / "sample_metadata.csv"
 
+MODEL_CHOICES = [
+    "Upgraded 3-Model Ensemble (3D + ConvNeXtV2 + Swin)",
+    "SimLVSeg-3D (scSE + DeepSup)",
+    "ConvNeXtV2-224 (2.5D)",
+    "Swin-Tiny-224 (2.5D)",
+]
+
 _MODELS = {}
 
 
 def get_models():
     if "3d" not in _MODELS:
-        p3d = CHECKPOINTS_DIR / "seg_3d_best.pth"
-        if p3d.exists():
-            m3d = SimLVSegResUNet3D(in_channels=1, out_channels=1).to(DEVICE)
-            m3d.load_state_dict(torch.load(p3d, map_location=DEVICE, weights_only=True))
+        p3d_new = CHECKPOINTS_DIR / "seg_3d_94_best.pth"
+        p3d_leg = CHECKPOINTS_DIR / "seg_3d_best.pth"
+        if p3d_new.exists():
+            m3d = SimLVSegResUNet3D(
+                in_channels=1, out_channels=1, use_scse=True, deep_supervision=True
+            ).to(DEVICE)
+            m3d.load_state_dict(
+                torch.load(p3d_new, map_location=DEVICE, weights_only=True), strict=False
+            )
             m3d.eval()
             _MODELS["3d"] = m3d
-    if "t25d" not in _MODELS:
-        pt25 = CHECKPOINTS_DIR / "seg_t25d_best.pth"
-        if pt25.exists():
+        elif p3d_leg.exists():
+            m3d = SimLVSegResUNet3D(in_channels=1, out_channels=1).to(DEVICE)
+            m3d.load_state_dict(torch.load(p3d_leg, map_location=DEVICE, weights_only=True))
+            m3d.eval()
+            _MODELS["3d"] = m3d
+
+    if "cnx224" not in _MODELS:
+        pcnx = CHECKPOINTS_DIR / "seg_t25d_cnx224_best.pth"
+        pt25_leg = CHECKPOINTS_DIR / "seg_t25d_best.pth"
+        if pcnx.exists():
+            mcnx = TemporalStackUnetPP(
+                encoder_name="tu-convnextv2_tiny.fcmae_ft_in22k_in1k",
+                encoder_weights=None,
+                in_channels=9,
+                out_channels=1,
+                use_temporal_attn=True,
+                decoder_attention_type="scse",
+                img_size=224,
+            ).to(DEVICE)
+            mcnx.load_state_dict(torch.load(pcnx, map_location=DEVICE, weights_only=True))
+            mcnx.eval()
+            _MODELS["cnx224"] = (mcnx, 9, 2)
+        elif pt25_leg.exists():
             mt25 = TemporalStackUnetPP(
                 encoder_name="tu-convnext_small.fb_in22k_ft_in1k",
                 encoder_weights=None,
                 in_channels=7,
                 out_channels=1,
             ).to(DEVICE)
-            mt25.load_state_dict(torch.load(pt25, map_location=DEVICE, weights_only=True))
+            mt25.load_state_dict(torch.load(pt25_leg, map_location=DEVICE, weights_only=True))
             mt25.eval()
-            _MODELS["t25d"] = mt25
+            _MODELS["cnx224"] = (mt25, 7, 2)
+
+    if "swin224" not in _MODELS:
+        pswin = CHECKPOINTS_DIR / "seg_t25d_swin224_best.pth"
+        if pswin.exists():
+            mswin = TemporalStackUnetPP(
+                encoder_name="tu-swin_tiny_patch4_window7_224",
+                encoder_weights=None,
+                in_channels=9,
+                out_channels=1,
+                use_temporal_attn=True,
+                decoder_attention_type="scse",
+                img_size=224,
+            ).to(DEVICE)
+            mswin.load_state_dict(torch.load(pswin, map_location=DEVICE, weights_only=True))
+            mswin.eval()
+            _MODELS["swin224"] = (mswin, 9, 2)
+
     return _MODELS
 
 
@@ -169,33 +218,55 @@ def build_sample_choices():
     return choices
 
 
-def run_inference(sample_path: str | None, uploaded_file: str | None, model_choice: str):
+def run_inference(
+    sample_path: str | None,
+    uploaded_file: str | None,
+    model_choice: str,
+    enable_tta: bool = False,
+):
     video_path = uploaded_file if uploaded_file else sample_path
     if not video_path:
         raise gr.Error("Please select a sample video or upload an .avi / .mp4 file.")
 
     models = get_models()
     if not models:
-        raise gr.Error(
-            "No trained checkpoints found in checkpoints/. Run train_seg.py first."
-        )
+        raise gr.Error("No trained checkpoints found in checkpoints/. Run train_seg.py first.")
 
     frames, fps = load_any_video(video_path)
-    video_t = (
-        torch.from_numpy(frames.astype(np.float32) / 255.0).unsqueeze(0).to(DEVICE)
-    )
+    video_t = torch.from_numpy(frames.astype(np.float32) / 255.0).unsqueeze(0).to(DEVICE)
 
     with torch.no_grad():
-        if model_choice == "Ensemble (3D + T25D)" and "3d" in models and "t25d" in models:
-            p3 = predict_full_video(models["3d"], video_t, "3d", 32, 1)
-            pt = predict_full_video_t25d(models["t25d"], video_t, 7, 2)
-            probs = 0.45 * p3 + 0.55 * pt
-        elif model_choice == "SimLVSeg-3D" and "3d" in models:
-            probs = predict_full_video(models["3d"], video_t, "3d", 32, 1)
-        elif "t25d" in models:
-            probs = predict_full_video_t25d(models["t25d"], video_t, 7, 2)
+        if model_choice == MODEL_CHOICES[0]:
+            # VAL-calibrated 3-model weights: 0.4 (3D) / 0.3 (ConvNeXtV2) / 0.3 (Swin)
+            parts = []
+            weights = []
+            if "3d" in models:
+                parts.append(predict_full_video(models["3d"], video_t, "3d", 32, 1, tta=enable_tta))
+                weights.append(0.4)
+            if "cnx224" in models:
+                m_cnx, cl_c, st_c = models["cnx224"]
+                parts.append(predict_full_video_t25d(m_cnx, video_t, cl_c, st_c, tta=enable_tta))
+                weights.append(0.3)
+            if "swin224" in models:
+                m_swin, cl_s, st_s = models["swin224"]
+                parts.append(predict_full_video_t25d(m_swin, video_t, cl_s, st_s, tta=enable_tta))
+                weights.append(0.3)
+            w_sum = sum(weights)
+            probs = sum((w / w_sum) * p for w, p in zip(weights, parts))
+        elif model_choice == MODEL_CHOICES[1] and "3d" in models:
+            probs = predict_full_video(models["3d"], video_t, "3d", 32, 1, tta=enable_tta)
+        elif model_choice == MODEL_CHOICES[2] and "cnx224" in models:
+            m_cnx, cl_c, st_c = models["cnx224"]
+            probs = predict_full_video_t25d(m_cnx, video_t, cl_c, st_c, tta=enable_tta)
+        elif model_choice == MODEL_CHOICES[3] and "swin224" in models:
+            m_swin, cl_s, st_s = models["swin224"]
+            probs = predict_full_video_t25d(m_swin, video_t, cl_s, st_s, tta=enable_tta)
+        elif "3d" in models:
+            probs = predict_full_video(models["3d"], video_t, "3d", 32, 1, tta=enable_tta)
         else:
-            probs = predict_full_video(models["3d"], video_t, "3d", 32, 1)
+            key = "cnx224" if "cnx224" in models else "swin224"
+            m_t25, cl, st = models[key]
+            probs = predict_full_video_t25d(m_t25, video_t, cl, st, tta=enable_tta)
 
     masks = (probs >= 0.5).cpu().numpy().astype(np.uint8)
     areas = masks.sum(axis=(1, 2)).astype(np.float64)
@@ -221,7 +292,7 @@ def run_inference(sample_path: str | None, uploaded_file: str | None, model_choi
     summary_md = (
         f"### Prediction Summary\n"
         f"- **Video:** `{Path(video_path).name}`\n"
-        f"- **Model:** `{model_choice}` on `{DEVICE}`\n"
+        f"- **Model:** `{model_choice}` (TTA=`{enable_tta}`) on `{DEVICE}`\n"
         f"- **Frames:** `{len(frames)}` @ `{fps:.0f} FPS`\n"
         f"- **Predicted Ejection Fraction (EF):** **`{pred_ef:.2f}%`** — *{classify_ef(pred_ef)}*\n"
         f"- **Ground-Truth EF:** `{gt_text}`\n"
@@ -249,9 +320,13 @@ with gr.Blocks(title="Cardiac Ultrasound LV Segmentation") as demo:
                 type="filepath",
             )
             model_in = gr.Radio(
-                choices=["Ensemble (3D + T25D)", "SimLVSeg-3D", "TemporalStackUnetPP (T25D)"],
-                value="Ensemble (3D + T25D)",
+                choices=MODEL_CHOICES,
+                value=MODEL_CHOICES[0],
                 label="Model",
+            )
+            tta_in = gr.Checkbox(
+                value=False,
+                label="Enable TTA (HFlip) — slower, slightly higher accuracy",
             )
             run_btn = gr.Button("Segment LV & Estimate EF", variant="primary")
         with gr.Column(scale=1):
@@ -262,7 +337,7 @@ with gr.Blocks(title="Cardiac Ultrasound LV Segmentation") as demo:
 
     run_btn.click(
         fn=run_inference,
-        inputs=[sample_in, file_in, model_in],
+        inputs=[sample_in, file_in, model_in, tta_in],
         outputs=[video_out, plot_out, summary_out],
     )
 
