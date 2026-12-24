@@ -1,0 +1,32 @@
+{
+  "arch": "ensemble",
+  "eval_mode": "center",
+  "tta": true,
+  "postprocess": false,
+  "threshold": 0.5,
+  "weights": {
+    "3d": 0.4,
+    "t25d": 0.3,
+    "t25d2": 0.3,
+    "si": 0.0
+  },
+  "num_test_videos": 1276,
+  "overall_dice_pct": 93.15,
+  "overall_dice_95ci": [
+    92.97,
+    93.33
+  ],
+  "ed_dice_pct": 94.13,
+  "ed_dice_95ci": [
+    93.94,
+    94.31
+  ],
+  "es_dice_pct": 92.17,
+  "es_dice_95ci": [
+    91.93,
+    92.41
+  ],
+  "ef_mae_raw": 16.143,
+  "ef_mae_smooth": 5.486,
+  "ef_pearson_r": 0.8242
+}

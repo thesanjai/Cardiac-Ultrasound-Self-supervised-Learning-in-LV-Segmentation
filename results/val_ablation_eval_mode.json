@@ -1,0 +1,41 @@
+{
+  "eval_mode": "center",
+  "tta": true,
+  "num_val_videos": 1288,
+  "sliding_val_baseline_pct": 93.26,
+  "ablation": {
+    "postprocess_false": {
+      "val_dice_pct": 93.2656,
+      "weights": {
+        "3d": 0.4,
+        "t25d": 0.3,
+        "t25d2": 0.3,
+        "si": 0.0
+      },
+      "threshold": 0.5,
+      "postprocess": false
+    },
+    "postprocess_true": {
+      "val_dice_pct": 93.2656,
+      "weights": {
+        "3d": 0.4,
+        "t25d": 0.3,
+        "t25d2": 0.3,
+        "si": 0.0
+      },
+      "threshold": 0.5,
+      "postprocess": true
+    }
+  },
+  "winner": {
+    "val_dice_pct": 93.2656,
+    "weights": {
+      "3d": 0.4,
+      "t25d": 0.3,
+      "t25d2": 0.3,
+      "si": 0.0
+    },
+    "threshold": 0.5,
+    "postprocess": false
+  }
+}

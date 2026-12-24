@@ -1,22 +1,31 @@
 {
   "arch": "ensemble",
+  "tta": true,
+  "postprocess": true,
+  "threshold": 0.5,
+  "weights": {
+    "3d": 0.4,
+    "t25d": 0.3,
+    "t25d2": 0.3,
+    "si": 0.0
+  },
   "num_test_videos": 1276,
-  "overall_dice_pct": 90.26,
+  "overall_dice_pct": 93.14,
   "overall_dice_95ci": [
-    90.09,
-    90.45
+    92.97,
+    93.32
   ],
-  "ed_dice_pct": 91.02,
+  "ed_dice_pct": 94.13,
   "ed_dice_95ci": [
-    90.81,
-    91.22
+    93.93,
+    94.31
   ],
-  "es_dice_pct": 89.51,
+  "es_dice_pct": 92.16,
   "es_dice_95ci": [
-    89.26,
-    89.76
+    91.93,
+    92.39
   ],
-  "ef_mae_raw": 9.168,
-  "ef_mae_smooth": 5.179,
-  "ef_pearson_r": 0.822
+  "ef_mae_raw": 9.499,
+  "ef_mae_smooth": 4.779,
+  "ef_pearson_r": 0.8499
 }

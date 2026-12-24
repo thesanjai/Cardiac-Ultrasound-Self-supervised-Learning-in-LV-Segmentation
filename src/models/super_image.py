@@ -8,7 +8,7 @@ class SimLVSegSuperImage(nn.Module):
     """
     2D Super Image (SI) video segmentation model.
     Rearranges a clip (B, C, F, H, W) into a grid image (B, C, grid*H, grid*W)
-    where grid = int(sqrt(F)), runs a strong ImageNet-pretrained 2D U-Net,
+    where grid = int(sqrt(F)), runs a strong ImageNet/FCMAE-pretrained 2D U-Net,
     and rearranges back to (B, out_channels, F, H, W).
     """
 
@@ -19,6 +19,7 @@ class SimLVSegSuperImage(nn.Module):
         in_channels: int = 3,
         out_channels: int = 1,
         num_frames: int = 16,
+        decoder_attention_type: str | None = None,
     ):
         super().__init__()
         grid = int(math.isqrt(num_frames))
@@ -33,6 +34,7 @@ class SimLVSegSuperImage(nn.Module):
             encoder_weights=weights,
             in_channels=in_channels,
             classes=out_channels,
+            decoder_attention_type=decoder_attention_type,
         )
 
     def clip_to_super_image(self, x: torch.Tensor) -> torch.Tensor:

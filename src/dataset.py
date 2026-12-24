@@ -14,8 +14,24 @@ from .config import FILE_LIST_CSV, IMAGE_SIZE, PAD_SIZE, VIDEOS_DIR, VOLUME_TRAC
 
 def load_splits(
     file_list_csv=FILE_LIST_CSV,
+    tracings_index: Optional[Dict[str, Dict[int, Tuple[np.ndarray, np.ndarray]]]] = None,
+    min_tracings: int = 0,
 ) -> Tuple[List[str], List[str], List[str], pd.DataFrame]:
+    """
+    Load strict TRAIN / VAL / TEST splits from FileList.csv.
+    When `tracings_index` and `min_tracings > 0` are provided, drops videos with
+    fewer than `min_tracings` traced frames (matching SimLVSeg's >=2 filter).
+    """
     df = pd.read_csv(file_list_csv)
+    df["Split"] = df["Split"].astype(str).str.strip().str.upper()
+    df = df.drop_duplicates(subset=["FileName"])
+
+    if tracings_index is not None and min_tracings > 0:
+        valid_mask = df["FileName"].map(
+            lambda s: len(tracings_index.get(str(s), {})) >= min_tracings
+        )
+        df = df[valid_mask]
+
     train_files = df[df["Split"] == "TRAIN"]["FileName"].tolist()
     val_files = df[df["Split"] == "VAL"]["FileName"].tolist()
     test_files = df[df["Split"] == "TEST"]["FileName"].tolist()
@@ -35,8 +51,14 @@ def build_tracings_index(
     index: Dict[str, Dict[int, Tuple[np.ndarray, np.ndarray]]] = defaultdict(dict)
 
     for (stem, frame), grp in df.groupby(["stem", "Frame"], sort=False):
-        y_coords = np.concatenate([grp["Y1"].values, grp["Y2"].values[::-1]])
-        x_coords = np.concatenate([grp["X1"].values, grp["X2"].values[::-1]])
+        # Row 0 in EchoNet-Dynamic VolumeTracings.csv is the long-axis line (apex to mitral valve);
+        # rows 1..N are the short-axis chords defining the LV endocardial contour.
+        if len(grp) > 2:
+            y_coords = np.concatenate([grp["Y1"].values[1:], grp["Y2"].values[1:][::-1]])
+            x_coords = np.concatenate([grp["X1"].values[1:], grp["X2"].values[1:][::-1]])
+        else:
+            y_coords = np.concatenate([grp["Y1"].values, grp["Y2"].values[::-1]])
+            x_coords = np.concatenate([grp["X1"].values, grp["X2"].values[::-1]])
         index[stem][int(frame)] = (y_coords, x_coords)
 
     return index
@@ -46,6 +68,8 @@ def coords_to_mask(
     coords: Tuple[np.ndarray, np.ndarray], height: int = IMAGE_SIZE, width: int = IMAGE_SIZE
 ) -> np.ndarray:
     y_coords, x_coords = coords
+    y_coords = np.clip(y_coords, 0.0, height - 1.0)
+    x_coords = np.clip(x_coords, 0.0, width - 1.0)
     mask = np.zeros((height, width), dtype=np.float32)
     rr, cc = polygon(y_coords, x_coords, shape=(height, width))
     mask[rr, cc] = 1.0
@@ -73,13 +97,18 @@ def load_video_gray(video_stem: str, videos_dir=VIDEOS_DIR) -> Optional[np.ndarr
 def apply_clip_augmentations(
     clip: np.ndarray,
     mask: Optional[np.ndarray] = None,
-    p_clahe: float = 0.25,
+    p_clahe: float = 0.5,
     p_jitter: float = 0.5,
-    p_rotate: float = 0.5,
+    p_gamma: float = 0.3,
+    p_speckle: float = 0.25,
+    p_rotate: float = 0.75,
     p_crop: float = 0.5,
+    p_hflip: float = 0.25,
 ) -> Tuple[np.ndarray, Optional[np.ndarray]]:
     """
     Apply consistent spatial/intensity augmentations across all frames of a clip.
+    Follows SimLVSeg (CLAHE, ColorJitter, Rotate +/-20, Pad 124 -> RandomCrop 112)
+    plus ultrasound speckle, gamma, and optional horizontal flip.
     clip: (F, H, W) uint8
     mask: optional (H, W) float32
     """
@@ -95,6 +124,21 @@ def apply_clip_augmentations(
         alpha = random.uniform(0.8, 1.2)  # contrast
         beta = random.uniform(-0.15, 0.15)  # brightness
         clip_f = np.clip(clip_f * alpha + beta, 0.0, 1.0)
+
+    if random.random() < p_gamma:
+        gamma = random.uniform(0.85, 1.15)
+        clip_f = np.power(np.clip(clip_f, 1e-6, 1.0), gamma)
+
+    if random.random() < p_speckle:
+        noise = np.random.normal(0.0, random.uniform(0.01, 0.04), size=clip_f.shape).astype(
+            np.float32
+        )
+        clip_f = np.clip(clip_f + clip_f * noise, 0.0, 1.0)
+
+    if random.random() < p_hflip:
+        clip_f = clip_f[:, :, ::-1].copy()
+        if mask is not None:
+            mask = mask[:, ::-1].copy()
 
     if random.random() < p_rotate:
         angle = random.uniform(-20.0, 20.0)
@@ -213,12 +257,14 @@ class EchoSegDataset(Dataset):
         is_train: bool = True,
         augment: bool = True,
         center_only: bool = False,
+        p_reverse: float = 0.5,
     ):
         self.clip_length = clip_length
         self.stride = stride
         self.is_train = is_train
         self.augment = augment
         self.center_only = center_only
+        self.p_reverse = p_reverse
         self.tracings_index = tracings_index
 
         self.samples: List[Tuple[str, Optional[int]]] = []
@@ -265,6 +311,9 @@ class EchoSegDataset(Dataset):
 
         if self.is_train and self.augment:
             clip_f, mask = apply_clip_augmentations(clip, mask=mask)
+            if self.p_reverse > 0 and random.random() < self.p_reverse:
+                clip_f = clip_f[::-1].copy()
+                pos = self.clip_length - 1 - pos
         else:
             clip_f = clip.astype(np.float32) / 255.0
 
